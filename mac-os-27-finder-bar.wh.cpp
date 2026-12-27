@@ -95,7 +95,7 @@ Turn on **Receive app notifications** in logo → **Menu Bar Settings…** → *
 - Clicking the album cover (Control Center or Now Playing) brings the playing app's window to the front
 - Optional: hide the bar while a window is maximized on its display (the window gets the whole height) and bring it back when none is; pointing at the top edge shows it over the window until the pointer leaves, as on macOS. The bar slides up and down when it hides and shows
 - **Back up your settings**: export everything set in Menu Bar Settings to a file, and import it again later or on another PC
-- Hide with the handle (optional): the bar stays hidden and a click on a thin pill at the top center shows it, windows move down (with the "Window color" background, the bar takes the color of the active window's title bar); another click hides it. It works only while "Hide when a window is maximized" is off, since that one brings the bar back on its own
+- Auto-hide at the top edge (optional): the bar stays completely hidden with no handle or indicator; move the pointer to the top edge to reveal it temporarily over any window, including maximized and full-screen apps. It hides again when the pointer leaves, and never reserves screen space or pushes windows down.
 - Choose where the bar shows: all displays, the main one, or a specific display (listed by name); if that display is disconnected, the bar moves to the main one
 - **Disks** (optional): its menu lists every local and removable disk with a usage bar and opens it in Explorer
 - **System Monitor** (optional): modular **CPU**, **RAM**, **GPU** (multi-engine 3D, video and compute, VRAM, temperature, fan and dual-GPU support) and **Network Speed** (real-time download and upload) items in macOS *Stats / iStat Menus* two-row stacked, stacked + gauge bar or compact inline styles (plus the classic combined CPU + RAM item); clicking any monitor opens a **Liquid Glass popover** with 60-second live history charts, hardware details, uptime, top active apps and Task Manager. Made by [FarelX](https://github.com/FarelX)
@@ -975,8 +975,8 @@ static void LoadSettings() {
     // a barra volta sozinha na área de trabalho, então as duas não convivem.
     if (s.hideWhenMaximized) s.autoHide = false;
     s.revealHandle = OvrInt(L"revealHandle") != 0;
-    // Ocultar ao encostar o mouse saiu: a barra só se esconde com a alça.
-    if (s.autoHide && !s.revealHandle) s.autoHide = false;
+    // autoHide sem revealHandle é o modo de revelar a barra ao encostar no topo,
+    // sem alça e sem reservar espaço para ela.
     s.desktopName = ReadStr(L"desktopName");
     if (s.desktopName.empty()) s.desktopName = L"Finder";
     s.showGlobalMenu = OvrInt(L"showGlobalMenu") != 0;
@@ -1171,6 +1171,8 @@ struct Bar {
     bool slideIn = false;
     bool maxPeek = false;  // escondida por janela maximizada, mostrada pelo mouse no topo (issue #7)
     ULONGLONG peekArm = 0, peekAway = 0;  // desde quando o mouse está no topo / fora da barra (atrasos, issue #20)
+    bool edgeShown = false;  // auto-ocultar geral: mostrada temporariamente pelo mouse no topo
+    ULONGLONG edgeArm = 0, edgeAway = 0;
     int hover = -1;
     int open = -1;
     int flash = -1;  // item destacado pelo indicador de volume/brilho
@@ -16605,10 +16607,10 @@ static const BsRowDef kBsRows[] = {
     {BR_ACTION, BV_SIZERESET, L"Restaurar o tamanho padrão", 0, 0, L"Altura de 28 px e ícones e fonte de 13 pt"},
     {BR_GROUP, BV_NONE, L"Comportamento da barra", 0, 0},
     {BR_SWITCH, BV_HIDEFS, L"Ocultar em tela cheia", 0, 0, L"Some quando um app ocupa a tela inteira sem barra de título (jogos, vídeos, F11 no navegador)"},
-    {BR_SWITCH, BV_HIDEMAX, L"Ocultar com janela maximizada", 0, 0, L"Some também com uma janela comum maximizada (com barra de título), que sobe até o topo; volta ao restaurar, minimizar ou ir para a área de trabalho. Ligada, desativa \"Ocultar com a alça\""},
-    {BR_SLIDER, BV_PEEKIN, L"Atraso para mostrar", 0, 0, L"Com a barra oculta por janela maximizada: quanto tempo o mouse fica no topo da tela antes de ela aparecer"},
+    {BR_SWITCH, BV_HIDEMAX, L"Ocultar com janela maximizada", 0, 0, L"Some também com uma janela comum maximizada (com barra de título), que sobe até o topo; volta ao restaurar, minimizar ou ir para a área de trabalho. Ligada, desativa \"Ocultar até encostar no topo\""},
+    {BR_SLIDER, BV_PEEKIN, L"Atraso para mostrar", 0, 0, L"Quanto tempo o mouse precisa ficar na borda superior antes de a barra aparecer"},
     {BR_SLIDER, BV_PEEKOUT, L"Atraso para ocultar", 0, 0, L"Quanto tempo o mouse fica longe da barra antes de ela sumir de novo"},
-    {BR_SWITCH, BV_HANDLE, L"Ocultar com a alça", 0, 0, L"A barra fica escondida e uma pílula fina no centro do topo a traz de volta: um clique mostra a barra (as janelas descem) e outro a esconde. Só funciona com \"Ocultar com janela maximizada\" desligado; ligada, \"Ocultar com janela maximizada\" fica inativa e \"Ocultar em tela cheia\" esconde também a alça"},
+    {BR_SWITCH, BV_HANDLE, L"Ocultar até encostar no topo", 0, 0, L"A barra fica escondida sem deixar nenhuma alça ou linha na tela. Encoste o mouse na borda superior para mostrá-la; ao sair da barra, ela se esconde novamente. Não reserva espaço nem empurra as janelas."},
     {BR_SWITCH, BV_MORE, L"Recolher numa seta os ícones que não cabem", 0, 0, L"Como as setas ao lado do notch no macOS 27"},
     {BR_CHOICE, BV_BARMON, L"Mostrar a barra em", 0, 0, L"Todos os monitores, o principal ou um deles; se o escolhido for desconectado, a barra vai para o principal"},
     {BR_GROUP, BV_NONE, L"Cantos Ativos", 0, 0},
@@ -16975,7 +16977,7 @@ static int BsGet(int val) {
             static const int kIdx[] = {1, 1, 2, 3, 1, 4, 5, 6};  // 0 = acompanha a barra
             return g_settings.panelLookCustom ? kIdx[std::clamp(g_settings.panelLookStyle, 0, 7)] : 0;
         }
-        case BV_HANDLE: return g_settings.autoHide && g_settings.revealHandle && !g_settings.hideWhenMaximized;
+        case BV_HANDLE: return g_settings.autoHide && !g_settings.revealHandle && !g_settings.hideWhenMaximized;
         case BV_BARMON: {
             if (g_settings.barMonitor == L"all") return 0;
             if (g_settings.barMonitor == L"primary") return 1;
@@ -17262,14 +17264,14 @@ static void BsSet(int val, int v) {
         return;
     }
     if (val == BV_HANDLE) {
-        // Ocultar com a alça: a barra fica escondida e só a alça a traz de volta.
+        // Auto-ocultar sem alça: só o mouse no topo revela a barra.
         bool on = v != 0;
-        if (on == (g_settings.autoHide && g_settings.revealHandle)) return;
+        if (on == (g_settings.autoHide && !g_settings.revealHandle)) return;
         g_settings.autoHide = on;
-        g_settings.revealHandle = on;
+        g_settings.revealHandle = false;
         OvrSetInt(L"autoHide", on ? 1 : 0);
-        OvrSetInt(L"revealHandle", on ? 1 : 0);
-        RequestReload(1);  // a reserva do espaço no topo muda
+        OvrSetInt(L"revealHandle", 0);
+        RequestReload(1);
         return;
     }
     if (val == BV_TEXTCOLOR) {
@@ -18623,10 +18625,10 @@ static bool BsRowDisabled(int rowIdx) {
     if (d.val >= BV_MONTEXT0 && d.val < BV_MONEND) return BsGet(d.val - 8) >= 5;
     if (d.val == BV_NTFTEXT || d.val == BV_NTFLAYOUT || d.val == BV_NTFSTACK) return !g_settings.islHistory;  // sem o sino na barra
     if (d.val == BV_HANDLE) return g_settings.hideWhenMaximized;  // bloqueada por "Ocultar com janela maximizada"
-    // Com "Ocultar com a alça" ligada, "Ocultar com janela maximizada" fica inativa
-    // ("Ocultar em tela cheia" continua: esconde a barra e a alça).
+    // O modo de borda e o modo de janela maximizada são mutuamente exclusivos.
     if (d.val == BV_HIDEMAX) return g_settings.autoHide && g_settings.revealHandle;
-    if (d.val == BV_PEEKIN || d.val == BV_PEEKOUT) return !g_settings.hideWhenMaximized;  // (só com "Ocultar com janela maximizada")
+    if (d.val == BV_PEEKIN || d.val == BV_PEEKOUT)
+        return !g_settings.hideWhenMaximized && !(g_settings.autoHide && !g_settings.revealHandle);
     if (d.val == BV_DESKSCENTER) return !g_settings.showDesks;  // (só com as áreas de trabalho na barra)
     return false;
 }
@@ -30324,6 +30326,21 @@ static void UpdateFullscreen() {
         if (wantFast) SetTimer(g_owner, TIMER_FAST, 100, nullptr);
         else KillTimer(g_owner, TIMER_FAST);
     }
+    // No modo de borda, a barra fica sempre oculta por padrão; a lógica do mouse
+    // é a única que a mostra. Isso vale também em tela cheia e em janelas maximizadas.
+    if (g_settings.autoHide && !g_settings.revealHandle) {
+        for (Bar* b : g_bars) {
+            b->hiddenForFullscreen = g_settings.hideOnFullscreen && ForegroundIsFullscreenOn(b);
+            b->maxHidden = false;
+            b->maxPeek = false;
+            if (!b->edgeShown && !b->slideTick) {
+                ShowWindow(b->hwnd, SW_HIDE);
+                if (b->shadow) ShowWindow(b->shadow, SW_HIDE);
+            }
+            HandleSync(b);
+        }
+        return;
+    }
     for (Bar* b : g_bars) {
         bool hide = false, forMax = false;
         // Com "Ocultar com a alça", a tela cheia esconde a barra e a alça juntas
@@ -30954,8 +30971,54 @@ static void MaxPeekTick(Bar* b) {
         }
     }
 }
+// Auto-ocultar geral: a barra aparece sobre qualquer janela (inclusive maximizada
+// ou em tela cheia), sem alça e sem registrar um AppBar/reservar espaço no topo.
+static void EdgeAutoHideTick(Bar* b) {
+    POINT pt;
+    if (!GetCursorPos(&pt)) return;
+    const bool inX = pt.x >= b->monRect.left && pt.x < b->monRect.right;
+    const bool buttons = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
+    const ULONGLONG now = GetTickCount64();
+
+    if (!b->edgeShown) {
+        const bool atTop = inX && pt.y >= b->monRect.top - 2 && pt.y <= b->monRect.top + 1 && !buttons;
+        if (!atTop) {
+            b->edgeArm = 0;
+            return;
+        }
+        if (!b->edgeArm) b->edgeArm = now;
+        if (now - b->edgeArm >= (ULONGLONG)g_settings.peekShowMs) {
+            b->edgeArm = 0;
+            b->edgeAway = 0;
+            b->edgeShown = true;
+            b->reserveAfterSlide = false;
+            b->restoreAfterSlide = false;
+            BarSlide(b, true);
+        }
+        return;
+    }
+
+    const bool onBar = inX && pt.y >= b->monRect.top &&
+                       pt.y < b->monRect.top + b->heightPx + (int)(10 * (b->dpi / 96.0f));
+    if (onBar || g_menuOpen || AnyOtherPanelOpen(nullptr)) {
+        b->edgeAway = 0;
+        return;
+    }
+    if (!b->edgeAway) b->edgeAway = now;
+    if (now - b->edgeAway >= (ULONGLONG)g_settings.peekHideMs) {
+        b->edgeAway = 0;
+        b->edgeShown = false;
+        BarSlide(b, false);
+    }
+}
+
 static void AutoHideTick() {
     for (Bar* b : g_bars) {
+        if (g_settings.autoHide && !g_settings.revealHandle) {
+            HandleSync(b);  // garante que nenhuma alça antiga permaneça na tela
+            EdgeAutoHideTick(b);
+            continue;
+        }
         MaxPeekTick(b);
         // Só "Ocultar com a alça" usa o resto.
         if (!g_settings.autoHide) {
@@ -32925,7 +32988,7 @@ const UiTr kUiTr[] = {
     {L"Monitor principal", L"Main display", L"Monitor principal", L"Écran principal", L"Hauptbildschirm", L"Monitor principale", L"主显示器", L"Основной дисплей"},
     {L"Monitor", L"Display", L"Monitor", L"Écran", L"Bildschirm", L"Monitor", L"显示器", L"Дисплей"},
     {L"Ocultar com janela maximizada", L"Hide when a window is maximized", L"Ocultar con una ventana maximizada", L"Masquer quand une fenêtre est agrandie", L"Bei maximiertem Fenster ausblenden", L"Nascondi con una finestra ingrandita", L"窗口最大化时隐藏", L"Скрывать при развернутом окне"},
-    {L"Some também com uma janela comum maximizada (com barra de título), que sobe até o topo; volta ao restaurar, minimizar ou ir para a área de trabalho. Ligada, desativa \"Ocultar com a alça\"", L"Also hides for a normal maximized window (with a title bar), which moves up to the top; comes back when it is restored, minimized or you go to the desktop. On, it turns off \"Hide with the handle\"", L"También se oculta con una ventana normal maximizada (con barra de título), que sube hasta arriba; vuelve al restaurarla, minimizarla o ir al escritorio. Activada, desactiva \"Ocultar con el asa\"", L"Se masque aussi pour une fenêtre normale agrandie (avec barre de titre), qui monte jusqu’en haut ; revient quand elle est restaurée, réduite ou sur le bureau. Activée, désactive « Masquer avec la poignée »", L"Blendet sich auch bei einem normalen maximierten Fenster (mit Titelleiste) aus, das bis oben reicht; kommt zurück beim Wiederherstellen, Minimieren oder auf dem Desktop. An, schaltet „Mit dem Griff ausblenden“ aus", L"Si nasconde anche con una finestra normale ingrandita (con barra del titolo), che sale fino in alto; torna quando viene ripristinata, ridotta o sul desktop. Attiva, disattiva \"Nascondi con la maniglia\"", L"普通窗口（有标题栏）最大化时也隐藏，窗口会升到顶部；还原、最小化或回到桌面时恢复。开启后会关闭“用手柄隐藏”", L"Скрывается и при обычном развернутом окне (с заголовком), которое поднимается до верха; возвращается, когда окно восстановлено, свернуто или вы переходите на рабочий стол. Включение отключает \"Скрывать с ручкой\""},
+    {L"Some também com uma janela comum maximizada (com barra de título), que sobe até o topo; volta ao restaurar, minimizar ou ir para a área de trabalho. Ligada, desativa \"Ocultar até encostar no topo\"", L"Also hides for a normal maximized window (with a title bar), which moves up to the top; comes back when it is restored, minimized or you go to the desktop. On, it turns off \"Hide until the pointer reaches the top edge\"", L"También se oculta con una ventana normal maximizada (con barra de título), que sube hasta arriba; vuelve al restaurarla, minimizarla o ir al escritorio. Activada, desactiva \"Ocultar hasta tocar el borde superior\"", L"Se masque aussi pour une fenêtre normale agrandie (avec barre de titre), qui monte jusqu’en haut ; revient quand elle est restaurée, réduite ou sur le bureau. Activée, désactive « Masquer jusqu’au contact avec le bord supérieur »", L"Blendet sich auch bei einem normalen maximierten Fenster (mit Titelleiste) aus, das bis oben reicht; kommt zurück beim Wiederherstellen, Minimieren oder auf dem Desktop. An, schaltet „Ausblenden, bis der Mauszeiger den oberen Rand erreicht“ aus", L"Si nasconde anche con una finestra normale ingrandita (con barra del titolo), che sale fino in alto; torna quando viene ripristinata, ridotta o sul desktop. Attiva, disattiva \"Nascondi finché il puntatore non raggiunge il bordo superiore\"", L"普通窗口（有标题栏）最大化时也隐藏，窗口会升到顶部；还原、最小化或回到桌面时恢复。开启后会关闭“隐藏，直到指针移到屏幕顶部”", L"Скрывается и при обычном развернутом окне (с заголовком), которое поднимается до верха; возвращается, когда окно восстановлено, свернуто или вы переходите на рабочий стол. Включение отключает \"Скрывать, пока указатель не достигнет верхнего края\""},
     {L"Cor da janela", L"Window color", L"Color de la ventana", L"Couleur de la fenêtre", L"Fensterfarbe", L"Colore della finestra", L"窗口颜色", L"Цвет окна"},
     {L"Animações do tempo", L"Weather animations", L"Animaciones del tiempo", L"Animations météo", L"Wetteranimationen", L"Animazioni meteo", L"天气动画", L"Анимации погоды"},
     {L"Chuva, neve, nuvens, raios e ícones animados no widget", L"Rain, snow, clouds, lightning and animated icons in the widget", L"Lluvia, nieve, nubes, rayos e iconos animados en el widget", L"Pluie, neige, nuages, éclairs et icônes animées dans le widget", L"Regen, Schnee, Wolken, Blitze und animierte Symbole im Widget", L"Pioggia, neve, nuvole, fulmini e icone animate nel widget", L"小组件中的雨、雪、云、闪电和动画图标", L"Дождь, снег, облака, молнии и анимированные значки в виджете"},
@@ -32952,7 +33015,7 @@ const UiTr kUiTr[] = {
     {L"Mostrar a porcentagem da bateria", L"Show battery percentage", L"Mostrar el porcentaje de batería", L"Afficher le pourcentage de batterie", L"Akkuladung in Prozent anzeigen", L"Mostra percentuale batteria", L"显示电池百分比", L"Показывать процент заряда"},
     {L"Atraso para mostrar", L"Delay before showing", L"Retraso para mostrar", L"Délai avant affichage", L"Verzögerung beim Einblenden", L"Ritardo per mostrare", L"显示延迟", L"Задержка перед показом"},
     {L"Atraso para ocultar", L"Delay before hiding", L"Retraso para ocultar", L"Délai avant masquage", L"Verzögerung beim Ausblenden", L"Ritardo per nascondere", L"隐藏延迟", L"Задержка перед скрытием"},
-    {L"Com a barra oculta por janela maximizada: quanto tempo o mouse fica no topo da tela antes de ela aparecer", L"With the bar hidden by a maximized window: how long the pointer stays at the top of the screen before it shows", L"Con la barra oculta por una ventana maximizada: cuánto tiempo el puntero queda arriba de la pantalla antes de que aparezca", L"Barre masquée par une fenêtre agrandie : combien de temps le pointeur reste en haut de l’écran avant qu’elle apparaisse", L"Bei durch ein maximiertes Fenster ausgeblendeter Leiste: wie lange der Zeiger am oberen Bildschirmrand bleibt, bevor sie erscheint", L"Con la barra nascosta da una finestra ingrandita: quanto tempo il puntatore resta in alto prima che compaia", L"菜单栏因窗口最大化而隐藏时：指针在屏幕顶部停留多久后显示", L"Когда строка скрыта развернутым окном: сколько указатель должен пробыть у верхнего края экрана, прежде чем она появится"},
+    {L"Quanto tempo o mouse precisa ficar na borda superior antes de a barra aparecer", L"How long the pointer must stay at the top edge before the bar appears", L"Cuánto tiempo debe permanecer el puntero en el borde superior antes de que aparezca la barra", L"Combien de temps le pointeur doit rester sur le bord supérieur avant l’apparition de la barre", L"Wie lange der Zeiger am oberen Rand bleiben muss, bis die Leiste erscheint", L"Per quanto tempo il puntatore deve restare sul bordo superiore prima che appaia la barra", L"指针必须在屏幕顶部停留多久，菜单栏才会显示", L"Сколько указатель должен оставаться у верхнего края, прежде чем появится строка"},
     {L"Quanto tempo o mouse fica longe da barra antes de ela sumir de novo", L"How long the pointer stays away from the bar before it hides again", L"Cuánto tiempo el puntero queda lejos de la barra antes de que se oculte de nuevo", L"Combien de temps le pointeur reste loin de la barre avant qu’elle se masque à nouveau", L"Wie lange der Zeiger von der Leiste weg ist, bevor sie wieder verschwindet", L"Quanto tempo il puntatore resta lontano dalla barra prima che si nasconda di nuovo", L"指针离开菜单栏多久后再次隐藏", L"Сколько указатель должен пробыть вдали от строки, прежде чем она снова скроется"},
     {L"Ocultar em tela cheia", L"Hide in full screen", L"Ocultar en pantalla completa", L"Masquer en plein écran", L"Im Vollbild ausblenden", L"Nascondi a schermo intero", L"全屏时隐藏", L"Скрывать в полноэкранном режиме"},
     {L"Some quando um app ocupa a tela inteira sem barra de título (jogos, vídeos, F11 no navegador)", L"Hides when an app fills the whole screen with no title bar (games, videos, F11 in the browser)", L"Se oculta cuando una app ocupa toda la pantalla sin barra de título (juegos, vídeos, F11 en el navegador)", L"Se masque quand une app occupe tout l’écran sans barre de titre (jeux, vidéos, F11 dans le navigateur)", L"Blendet sich aus, wenn eine App den ganzen Bildschirm ohne Titelleiste füllt (Spiele, Videos, F11 im Browser)", L"Si nasconde quando un’app occupa tutto lo schermo senza barra del titolo (giochi, video, F11 nel browser)", L"应用无标题栏占满全屏时隐藏（游戏、视频、浏览器中按 F11）", L"Скрывается, когда приложение занимает весь экран без заголовка (игры, видео, F11 в браузере)"},
@@ -33110,7 +33173,8 @@ const UiTr kUiTr[] = {
     {L"Tamanho dos ícones e da fonte", L"Icon and font size", L"Tamaño de los iconos y la fuente", L"Taille des icônes et du texte", L"Größe von Symbolen und Schrift", L"Dimensione di icone e carattere", L"图标和字体大小", L"Размер значков и шрифта"},
     {L"Ícones e texto crescem e diminuem juntos, na mesma proporção", L"Icons and text grow and shrink together, in the same proportion", L"Los iconos y el texto crecen y se reducen juntos, en la misma proporción", L"Les icônes et le texte grandissent et rétrécissent ensemble, dans la même proportion", L"Symbole und Text wachsen und schrumpfen zusammen, im selben Verhältnis", L"Icone e testo crescono e diminuiscono insieme, nella stessa proporzione", L"图标和文字按相同比例一起放大或缩小", L"Значки и текст увеличиваются и уменьшаются вместе, в одной пропорции"},
     {L"Comportamento da barra", L"Bar behavior", L"Comportamiento de la barra", L"Comportement de la barre", L"Verhalten der Leiste", L"Comportamento della barra", L"菜单栏行为", L"Поведение строки"},
-    {L"Ocultar com a alça", L"Hide with the handle", L"Ocultar con el asa", L"Masquer avec la poignée", L"Mit dem Griff ausblenden", L"Nascondi con la maniglia", L"用手柄隐藏", L"Скрывать с ручкой"},
+    {L"Ocultar até encostar no topo", L"Hide until the pointer reaches the top edge", L"Ocultar hasta tocar el borde superior", L"Masquer jusqu’au contact avec le bord supérieur", L"Ausblenden, bis der Mauszeiger den oberen Rand erreicht", L"Nascondi finché il puntatore non raggiunge il bordo superiore", L"隐藏，直到指针移到屏幕顶部", L"Скрывать, пока указатель не достигнет верхнего края"},
+    {L"A barra fica escondida sem deixar nenhuma alça ou linha na tela. Encoste o mouse na borda superior para mostrá-la; ao sair da barra, ela se esconde novamente. Não reserva espaço nem empurra as janelas.", L"The bar stays hidden with no handle or indicator. Move the pointer to the top edge to show it; it hides again when you leave the bar. It never reserves screen space or pushes windows down.", L"La barra permanece oculta sin asa ni indicador. Mueve el puntero al borde superior para mostrarla; vuelve a ocultarse al salir de ella. Nunca reserva espacio ni desplaza las ventanas.", L"La barre reste masquée sans poignée ni indicateur. Placez le pointeur sur le bord supérieur pour l’afficher ; elle se masque à nouveau lorsque vous la quittez. Elle ne réserve jamais d’espace et ne décale pas les fenêtres.", L"Die Leiste bleibt ohne Griff oder Anzeige ausgeblendet. Bewege den Zeiger zum oberen Rand, um sie einzublenden; beim Verlassen wird sie wieder ausgeblendet. Sie reserviert keinen Platz und verschiebt keine Fenster.", L"La barra resta nascosta senza maniglia né indicatore. Porta il puntatore sul bordo superiore per mostrarla; si nasconde di nuovo quando esci dalla barra. Non riserva spazio né sposta le finestre.", L"菜单栏保持隐藏，不显示手柄或指示条。将指针移到屏幕顶部即可显示；离开菜单栏后会再次隐藏。它不会占用屏幕空间或推动窗口。", L"Строка остается скрытой без ручки или индикатора. Наведите указатель на верхний край, чтобы показать ее; при уходе она снова скроется. Она не резервирует место и не сдвигает окна."},
     {L"A barra fica escondida e uma pílula fina no centro do topo a traz de volta: um clique mostra a barra (as janelas descem) e outro a esconde. Só funciona com \"Ocultar com janela maximizada\" desligado; ligada, \"Ocultar com janela maximizada\" fica inativa e \"Ocultar em tela cheia\" esconde também a alça", L"The bar stays hidden and a thin pill at the top center brings it back: one click shows the bar (windows move down) and another hides it. Works only with \"Hide when a window is maximized\" off; while on, \"Hide when a window is maximized\" is inactive and \"Hide in full screen\" hides the handle too", L"La barra queda oculta y una píldora fina en el centro superior la trae de vuelta: un clic muestra la barra (las ventanas bajan) y otro la oculta. Solo funciona con \"Ocultar con una ventana maximizada\" desactivada; activada, \"Ocultar con una ventana maximizada\" queda inactiva y \"Ocultar en pantalla completa\" oculta también el tirador", L"La barre reste masquée et une fine pastille en haut au centre la ramène : un clic affiche la barre (les fenêtres descendent) et un autre la masque. Ne fonctionne qu’avec « Masquer quand une fenêtre est agrandie » désactivée ; activée, « Masquer quand une fenêtre est agrandie » est inactive et « Masquer en plein écran » masque aussi la poignée", L"Die Leiste bleibt ausgeblendet und eine schmale Pille oben in der Mitte holt sie zurück: ein Klick zeigt die Leiste (Fenster rücken nach unten), ein weiterer blendet sie aus. Nur mit „Bei maximiertem Fenster ausblenden“ aus; an, ist „Bei maximiertem Fenster ausblenden“ inaktiv und „Im Vollbild ausblenden“ blendet auch den Griff aus", L"La barra resta nascosta e una pillola sottile in alto al centro la riporta: un clic mostra la barra (le finestre scendono) e un altro la nasconde. Funziona solo con \"Nascondi con una finestra ingrandita\" disattivata; attiva, \"Nascondi con una finestra ingrandita\" è inattiva e \"Nascondi a schermo intero\" nasconde anche la maniglia", L"菜单栏保持隐藏，顶部中央的细胶囊可将其调回：单击显示菜单栏（窗口下移），再单击隐藏。仅在“窗口最大化时隐藏”关闭时有效；开启后，“窗口最大化时隐藏”不可用，“全屏时隐藏”也会隐藏手柄", L"Строка остается скрытой, а тонкая пилюля вверху по центру возвращает ее: один клик показывает строку (окна сдвигаются вниз), другой скрывает. Работает только при выключенном \"Скрывать при развернутом окне\"; при включении \"Скрывать при развернутом окне\" неактивно, а \"Скрывать в полноэкранном режиме\" скрывает и ручку"},
     {L"Personalizar tema", L"Customize theme", L"Personalizar tema", L"Personnaliser le thème", L"Design anpassen", L"Personalizza tema", L"自定义主题", L"Настроить тему"},
     {L"Ajusta o tema escolhido em Fundo da barra; vale também para os menus, a Central, os painéis e as pílulas", L"Adjusts the theme chosen in Bar background; it also applies to menus, the Control Center, panels and pills", L"Ajusta el tema elegido en Fondo de la barra; vale también para los menús, el Centro de control, los paneles y las píldoras", L"Règle le thème choisi dans Fond de la barre ; s’applique aussi aux menus, au Centre de contrôle, aux panneaux et aux pastilles", L"Passt das unter Leistenhintergrund gewählte Design an; gilt auch für Menüs, Kontrollzentrum, Bereiche und Pillen", L"Regola il tema scelto in Sfondo della barra; vale anche per menu, Centro di Controllo, pannelli e pillole", L"调整在“菜单栏背景”中选择的主题；也适用于菜单、控制中心、面板和胶囊", L"Настраивает тему, выбранную в «Фон строки»; применяется также к меню, Пункту управления, панелям и пилюлям"},
